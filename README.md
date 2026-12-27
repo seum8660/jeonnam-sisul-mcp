@@ -33,23 +33,14 @@ Claude가 직접 검색·조회하도록 해 주는 MCP 서버입니다. 만든 
 
 ---
 
-## 1. 원격 배포 (아이패드만으로 가능)
+## 1. 원격 배포 (Cloudflare 무료 요금제)
 
-GitHub Actions가 색인 생성 → 시험 → Fly.io 배포까지 합니다. 사람이 할 일은 비밀값 두 개 입력뿐입니다.
+GitHub Actions가 색인 생성 → 시험 → 원래 서버와 답 비교 → Cloudflare 올리기까지 합니다. 서버 코드는 `cloudflare/`에 있고, 표준품셈 MCP도 함께 올라갑니다.
 
-1. **Fly.io 토큰**: fly.io 로그인 → Account → Access Tokens → Create token → 값 복사
-2. **GitHub 비밀값**: 이 저장소 → Settings → Secrets and variables → Actions → New repository secret
-   - `FLY_API_TOKEN` : 1번 값
-   - `MCP_PATH` : 비밀 경로. `/`로 시작하고 `/mcp`로 끝나게 (예: `/jn-7f3k9q2x-sisul/mcp`)
-3. **첫 배포**: Actions → 색인갱신 → Run workflow (force 체크) → 초록색 확인
-   - 앱(`jeonnam-sisul-mcp`)이 없으면 워크플로가 만듭니다.
-4. **확인**: `https://jeonnam-sisul-mcp.fly.dev/` 에 `{"ok":true,...}` 가 보이면 성공
-5. **커넥터 등록**: claude.ai → 설정 → 커넥터 → 사용자 지정 커넥터 추가
-   주소: `https://jeonnam-sisul-mcp.fly.dev` + MCP_PATH
-
-- 비밀 경로(MCP_PATH)가 곧 열쇠입니다. 공유할 사람에게만 알려 주십시오.
-- 앱 이름이 이미 쓰이고 있으면 `fly.toml`의 `app` 값을 바꾸고 다시 실행하십시오.
-- 메모리 512MB(실측 약 330MB)로 설정했습니다.
+1. **Cloudflare 토큰**: Cloudflare → 내 프로필 → API 토큰 → 토큰 생성 → "Cloudflare Workers 편집" 템플릿
+2. **GitHub 비밀값**: 이 저장소 → Settings → Secrets and variables → Actions → New repository secret → 이름 `CLOUDFLARE_API_TOKEN`
+3. **첫 실행**: Actions → Update Index → Run workflow (force 체크) → 초록색 확인
+4. **커넥터 주소**: `https://mcp.claudemin.com/jeonnam/mcp`
 
 ## 2. 자동 갱신
 
@@ -89,7 +80,8 @@ data/                    docs.json · qa.json.gz · meta.json
 book/                    (비어 있음 — 책 원고는 공개하지 않음)
 book_src/                새 책 HTML을 넣는 곳(자동 분할)
 test/smoke.mjs           도구 8종 호출 시험
-Dockerfile · fly.toml    Fly.io 배포
+cloudflare/              Cloudflare 서버(전남시설·표준품셈)
+Dockerfile · fly.toml    예전 Fly.io 배포(지금은 쓰지 않음)
 .github/workflows/색인갱신.yml
 ```
 
