@@ -1,8 +1,6 @@
-# 전남시설 MCP — 치트키 사이트가 바뀌면 색인을 다시 만들고 Fly.io에 배포
-# Render를 쓰면 비밀값이 필요 없습니다(색인 커밋 → Render가 자동 재배포).
-# Fly.io를 쓸 때만 필요한 비밀값 (Settings → Secrets and variables → Actions) — 모두 본인이 직접 입력
-#   FLY_API_TOKEN : Fly.io 대시보드 → Account → Access Tokens 에서 만든 토큰
-#   MCP_PATH      : 비밀 경로 (예: /아무도모르는-긴-문자열/mcp)
+# 전남시설 MCP — 치트키 사이트가 바뀌면 색인을 다시 만들고 Cloudflare에 올립니다
+# 필요한 비밀값 (Settings → Secrets and variables → Actions) — 본인이 직접 입력
+#   CLOUDFLARE_API_TOKEN : Cloudflare → 내 프로필 → API 토큰 → "Cloudflare Workers 편집" 템플릿으로 만든 토큰
 name: Update Index
 
 on:
@@ -12,7 +10,7 @@ on:
     - cron: '17 1,9 * * *'         # 한국시간 10:17, 18:17 — 신호가 빠져도 스스로 확인
   push:
     branches: [main]
-    paths: ['src/**', 'book/**', 'book_src/**', 'scripts/**', 'package*.json', 'Dockerfile', 'fly.toml']
+    paths: ['src/**', 'book/**', 'book_src/**', 'scripts/**', 'cloudflare/**', 'package*.json', '.github/workflows/**']
   workflow_dispatch:
     inputs:
       force:
@@ -31,7 +29,7 @@ jobs:
   update:
     runs-on: ubuntu-latest
     env:
-      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     timeout-minutes: 30
     steps:
       - name: MCP 저장소 받기
@@ -69,7 +67,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         if: steps.check.outputs.skip == 'false'
-        with: { node-version: '20', cache: npm }
+        with: { node-version: '24', cache: npm }
 
       - name: 패키지 설치
         if: steps.check.outputs.skip == 'false'
@@ -97,36 +95,50 @@ jobs:
         if: steps.check.outputs.skip == 'false'
         run: node test/smoke.mjs
 
-      - name: 색인 저장(커밋)
+      - name: 색인이 바뀌었는지 확인
         if: steps.check.outputs.skip == 'false'
+        run: |
+          git add data book
+          if git diff --cached --quiet -- data/docs.json data/qa.json.gz book; then
+            echo "색인 내용 변화 없음"; echo "CHANGED=false" >> $GITHUB_ENV
+          else
+            echo "CHANGED=true" >> $GITHUB_ENV
+          fi
+
+      - name: 표준품셈 저장소 받기 (공개)
+        if: env.CLOUDFLARE_API_TOKEN != '' && steps.check.outputs.skip == 'false' && (env.CHANGED == 'true' || github.event_name == 'push' || inputs.force)
+        uses: actions/checkout@v4
+        with:
+          repository: seum8660/pumsem
+          path: _pumsem
+          fetch-depth: 1
+
+      - name: Cloudflare용 자료 만들기·답 비교·올리기 (답이 하나라도 다르면 올리지 않음)
+        if: env.CLOUDFLARE_API_TOKEN != '' && steps.check.outputs.skip == 'false' && (env.CHANGED == 'true' || github.event_name == 'push' || inputs.force)
+        run: |
+          mkdir -p _pumsem/data && cp _pumsem/*.json _pumsem/data/
+          cd cloudflare
+          npm ci --no-fund --no-audit
+          node build-cheatkey.mjs ..
+          node build-pumsem.mjs ../_pumsem
+          npm test -- ../_pumsem
+          npx wrangler deploy
+          WANT=$(python3 -c "import json;print(json.load(open('../data/meta.json'))['built_at'])")
+          for i in $(seq 12); do
+            GOT=$(curl -fsS -m 10 https://mcp.claudemin.com/ | python3 -c "import json,sys;print(json.load(sys.stdin)['servers']['jeonnam']['built_at'])" || true)
+            [ "$GOT" = "$WANT" ] && break; sleep 5
+          done
+          [ "$GOT" = "$WANT" ] || { echo "올린 서버의 색인 시각이 다릅니다: $GOT / $WANT"; exit 1; }
+          echo "DEPLOYED=true" >> $GITHUB_ENV
+
+      - name: 색인 저장(커밋) — 올리기가 실패하면 저장하지 않아 다음 시각에 다시 시도합니다
+        if: steps.check.outputs.skip == 'false' && env.CHANGED == 'true'
         run: |
           git config user.name  "cheatkey-bot"
           git config user.email "cheatkey-bot@users.noreply.github.com"
           git add data book
-          if git diff --cached --quiet -- data/docs.json data/qa.json.gz book; then
-            echo "색인 내용 변화 없음"; git reset -q
-            echo "CHANGED=false" >> $GITHUB_ENV
-          else
-            git commit -qm "색인 자동갱신: 치트키 ${{ steps.check.outputs.new }}"
-            git pull -q --rebase && git push -q
-            echo "CHANGED=true" >> $GITHUB_ENV
-          fi
-
-      - name: flyctl 준비
-        if: env.FLY_API_TOKEN != '' && steps.check.outputs.skip == 'false' && (env.CHANGED == 'true' || github.event_name == 'push' || inputs.force)
-        uses: superfly/flyctl-actions/setup-flyctl@master
-
-      - name: Fly.io 앱 준비·비밀 경로 반영·배포
-        if: env.FLY_API_TOKEN != '' && steps.check.outputs.skip == 'false' && (env.CHANGED == 'true' || github.event_name == 'push' || inputs.force)
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          MCP_PATH: ${{ secrets.MCP_PATH }}
-        run: |
-          APP=$(grep '^app' fly.toml | cut -d'"' -f2)
-          flyctl status -a "$APP" >/dev/null 2>&1 || flyctl apps create "$APP"
-          if [ -n "$MCP_PATH" ]; then flyctl secrets set MCP_PATH="$MCP_PATH" -a "$APP" --stage; fi
-          flyctl deploy --remote-only -a "$APP"
-          echo "DEPLOYED=true" >> $GITHUB_ENV
+          git commit -qm "색인 자동갱신: 치트키 ${{ steps.check.outputs.new }}"
+          git pull -q --rebase --autostash && git push -q
 
       - name: 결과 요약
         if: always()
